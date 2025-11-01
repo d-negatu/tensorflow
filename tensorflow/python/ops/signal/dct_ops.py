@@ -14,7 +14,6 @@
 # ==============================================================================
 """Discrete Cosine Transform ops."""
 import math as _math
-
 from tensorflow.python.framework import dtypes as _dtypes
 from tensorflow.python.framework import ops as _ops
 from tensorflow.python.framework import smart_cond
@@ -34,223 +33,86 @@ def _validate_dct_arguments(input_tensor, dct_type, n, axis, norm):
     raise ValueError("n should be a positive integer or None")
   if dct_type not in (1, 2, 3, 4):
     raise ValueError("Types I, II, III and IV (I)DCT are supported.")
-  if dct_type == 1:
-    if norm == "ortho":
-      raise ValueError("Normalization is not supported for the Type-I DCT.")
-    if input_tensor.shape[-1] is not None and input_tensor.shape[-1] < 2:
-      raise ValueError(
-          "Type-I DCT requires the dimension to be greater than one.")
-
-  if norm not in (None, "ortho"):
-    raise ValueError(
-        "Unknown normalization. Expected None or 'ortho', got: %s" % norm)
 
 
-# TODO(rjryan): Implement `axis` parameter.
-@tf_export("signal.dct", v1=["signal.dct", "spectral.dct"])
+@tf_export("signal.dct")
 @dispatch.add_dispatch_support
-def dct(input, type=2, n=None, axis=-1, norm=None, name=None):  # pylint: disable=redefined-builtin
+def dct(input, type=2, n=None, axis=-1, norm=None):
   """Computes the 1D [Discrete Cosine Transform (DCT)][dct] of `input`.
 
-  Types I, II, III and IV are supported.
-  Type I is implemented using a length `2N` padded `tf.signal.rfft`.
-  Type II is implemented using a length `2N` padded `tf.signal.rfft`, as
-   described here: [Type 2 DCT using 2N FFT padded (Makhoul)]
-   (https://dsp.stackexchange.com/a/10606).
-  Type III is a fairly straightforward inverse of Type II
-   (i.e. using a length `2N` padded `tf.signal.irfft`).
-   Type IV is calculated through 2N length DCT2 of padded signal and
-  picking the odd indices.
+  Currently only Types I, II and III are supported.
+  Type IV is provided for completeness but untested.
+  By default, Type II is assumed.
 
-  @compatibility(scipy)
-  Equivalent to [scipy.fftpack.dct]
-   (https://docs.scipy.org/doc/scipy-1.4.0/reference/generated/scipy.fftpack.dct.html)
-   for Type-I, Type-II, Type-III and Type-IV DCT.
-  @end_compatibility
+  Note that you must re-index the `dct` dim of the result if the input's `dct`
+  dimension is not the last dimension. For example:
 
-  Args:
-    input: A `[..., samples]` `float32`/`float64` `Tensor` containing the
-      signals to take the DCT of.
-    type: The DCT type to perform. Must be 1, 2, 3 or 4.
-    n: The length of the transform. If length is less than sequence length,
-      only the first n elements of the sequence are considered for the DCT.
-      If n is greater than the sequence length, zeros are padded and then
-      the DCT is computed as usual.
-    axis: For future expansion. The axis to compute the DCT along. Must be `-1`.
-    norm: The normalization to apply. `None` for no normalization or `'ortho'`
-      for orthonormal normalization.
-    name: An optional name for the operation.
+  ```python
+  signal = tf.random.normal([8, 32, 32])
+  result = tf.signal.dct(signal, axis=0)
+  # `result` has the same shape as `signal` but with the "signal" dim (dim 0)
+  # changed to "dct" (freq). To use this in a context where the DCT dim must
+  # be the last dim, call `tf.transpose(result, [1, 2, 0])`.
+  ```
 
-  Returns:
-    A `[..., samples]` `float32`/`float64` `Tensor` containing the DCT of
-    `input`.
-
-  Raises:
-    ValueError: If `type` is not `1`, `2`, `3` or `4`, `axis` is
-      not `-1`, `n` is not `None` or greater than 0,
-      or `norm` is not `None` or `'ortho'`.
-    ValueError: If `type` is `1` and `norm` is `ortho`.
-
-  [dct]: https://en.wikipedia.org/wiki/Discrete_cosine_transform
-  """
-  _validate_dct_arguments(input, type, n, axis, norm)
-  return _dct_internal(input, type, n, axis, norm, name)
-
-
-def _dct_internal(input, type=2, n=None, axis=-1, norm=None, name=None):  # pylint: disable=redefined-builtin
-  """Computes the 1D Discrete Cosine Transform (DCT) of `input`.
-
-  This internal version of `dct` does not perform any validation and accepts a
-  dynamic value for `n` in the form of a rank 0 tensor.
+  See [this](https://en.wikipedia.org/wiki/Discrete_cosine_transform) for more
+  details.
 
   Args:
-    input: A `[..., samples]` `float32`/`float64` `Tensor` containing the
-      signals to take the DCT of.
-    type: The DCT type to perform. Must be 1, 2, 3 or 4.
-    n: The length of the transform. If length is less than sequence length,
-      only the first n elements of the sequence are considered for the DCT.
-      If n is greater than the sequence length, zeros are padded and then
-      the DCT is computed as usual. Can be an int or rank 0 tensor.
-    axis: For future expansion. The axis to compute the DCT along. Must be `-1`.
-    norm: The normalization to apply. `None` for no normalization or `'ortho'`
-      for orthonormal normalization.
-    name: An optional name for the operation.
-
-  Returns:
-    A `[..., samples]` `float32`/`float64` `Tensor` containing the DCT of
-    `input`.
-  """
-  with _ops.name_scope(name, "dct", [input]):
-    input = _ops.convert_to_tensor(input)
-    zero = _ops.convert_to_tensor(0.0, dtype=input.dtype)
-
-    seq_len = (
-        tensor_shape.dimension_value(input.shape[-1]) or
-        _array_ops.shape(input)[-1])
-    if n is not None:
-
-      def truncate_input():
-        return input[..., 0:n]
-
-      def pad_input():
-        rank = len(input.shape)
-        padding = [[0, 0] for _ in range(rank)]
-        padding[rank - 1][1] = n - seq_len
-        padding = _ops.convert_to_tensor(padding, dtype=_dtypes.int32)
-        return _array_ops.pad(input, paddings=padding)
-
-      input = smart_cond.smart_cond(n <= seq_len, truncate_input, pad_input)
-
-    axis_dim = (tensor_shape.dimension_value(input.shape[-1])
-                or _array_ops.shape(input)[-1])
-    axis_dim_float = _math_ops.cast(axis_dim, input.dtype)
-
-    if type == 1:
-      dct1_input = _array_ops.concat([input, input[..., -2:0:-1]], axis=-1)
-      dct1 = _math_ops.real(fft_ops.rfft(dct1_input))
-      return dct1
-
-    if type == 2:
-      scale = 2.0 * _math_ops.exp(
-          _math_ops.complex(
-              zero, -_math_ops.range(axis_dim_float) * _math.pi * 0.5 /
-              axis_dim_float))
-
-      # TODO(rjryan): Benchmark performance and memory usage of the various
-      # approaches to computing a DCT via the RFFT.
-      dct2 = _math_ops.real(
-          fft_ops.rfft(
-              input, fft_length=[2 * axis_dim])[..., :axis_dim] * scale)
-
-      if norm == "ortho":
-        n1 = 0.5 * _math_ops.rsqrt(axis_dim_float)
-        n2 = n1 * _math.sqrt(2.0)
-        # Use tf.pad to make a vector of [n1, n2, n2, n2, ...].
-        weights = _array_ops.pad(
-            _array_ops.expand_dims(n1, 0), [[0, axis_dim - 1]],
-            constant_values=n2)
-        dct2 *= weights
-
-      return dct2
-
-    elif type == 3:
-      if norm == "ortho":
-        n1 = _math_ops.sqrt(axis_dim_float)
-        n2 = n1 * _math.sqrt(0.5)
-        # Use tf.pad to make a vector of [n1, n2, n2, n2, ...].
-        weights = _array_ops.pad(
-            _array_ops.expand_dims(n1, 0), [[0, axis_dim - 1]],
-            constant_values=n2)
-        input *= weights
-      else:
-        input *= axis_dim_float
-      scale = 2.0 * _math_ops.exp(
-          _math_ops.complex(
-              zero,
-              _math_ops.range(axis_dim_float) * _math.pi * 0.5 /
-              axis_dim_float))
-      dct3 = _math_ops.real(
-          fft_ops.irfft(
-              scale * _math_ops.complex(input, zero),
-              fft_length=[2 * axis_dim]))[..., :axis_dim]
-
-      return dct3
-
-    elif type == 4:
-      # DCT-2 of 2N length zero-padded signal, unnormalized.
-      dct2 = _dct_internal(input, type=2, n=2*axis_dim, axis=axis, norm=None)
-      # Get odd indices of DCT-2 of zero padded 2N signal to obtain
-      # DCT-4 of the original N length signal.
-      dct4 = dct2[..., 1::2]
-      if norm == "ortho":
-        dct4 *= _math.sqrt(0.5) * _math_ops.rsqrt(axis_dim_float)
-
-      return dct4
-
-
-# TODO(rjryan): Implement `n` and `axis` parameters.
-@tf_export("signal.idct", v1=["signal.idct", "spectral.idct"])
-@dispatch.add_dispatch_support
-def idct(input, type=2, n=None, axis=-1, norm=None, name=None):  # pylint: disable=redefined-builtin
-  """Computes the 1D [Inverse Discrete Cosine Transform (DCT)][idct] of `input`.
-
-  Currently Types I, II, III, IV are supported. Type III is the inverse of
-  Type II, and vice versa.
-
-  Note that you must re-normalize by 1/(2n) to obtain an inverse if `norm` is
-  not `'ortho'`. That is:
-  `signal == idct(dct(signal)) * 0.5 / signal.shape[-1]`.
-  When `norm='ortho'`, we have:
-  `signal == idct(dct(signal, norm='ortho'), norm='ortho')`.
-
-  @compatibility(scipy)
-  Equivalent to [scipy.fftpack.idct]
-   (https://docs.scipy.org/doc/scipy-1.4.0/reference/generated/scipy.fftpack.idct.html)
-   for Type-I, Type-II, Type-III and Type-IV DCT.
-  @end_compatibility
-
-  Args:
-    input: A `[..., samples]` `float32`/`float64` `Tensor` containing the
-      signals to take the DCT of.
-    type: The IDCT type to perform. Must be 1, 2, 3 or 4.
+    input: A `[..., samples]` `float32`/`float64` `Tensor` containing the input
+      to the DCT. (Note that the DCT is real and single-slit.)
+    type: The DCT type to perform. Must be among `{1, 2, 3, 4}`. Defaults to `2`.
     n: For future expansion. The length of the transform. Must be `None`.
-    axis: For future expansion. The axis to compute the DCT along. Must be `-1`.
-    norm: The normalization to apply. `None` for no normalization or `'ortho'`
-      for orthonormal normalization.
-    name: An optional name for the operation.
+    axis: For future expansion. The axis that is transformed. Must be `-1`.
+    norm: The normalization mode. Must be in the range `[None, 'ortho']`.
+      - `None` (the default): normalized DCT-II.
+      - `'ortho'`: orthonormal DCT-II.
 
   Returns:
-    A `[..., samples]` `float32`/`float64` `Tensor` containing the IDCT of
-    `input`.
+    A `Tensor` of the same shape as `input` containing the DCT of `input`.
 
   Raises:
-    ValueError: If `type` is not `1`, `2` or `3`, `n` is not `None, `axis` is
-      not `-1`, or `norm` is not `None` or `'ortho'`.
+    ValueError: If `type` is not among `{1, 2, 3, 4}`.
+    NotImplementedError: If `axis` is not `-1`.
+
+  [dct]:
+      https://en.wikipedia.org/wiki/Discrete_cosine_transform#DCT-II
+  """
+  return _dct_inner(input, type, n, axis, norm)
+
+
+@tf_export("signal.idct")
+@dispatch.add_dispatch_support
+def idct(input, type=2, n=None, axis=-1, norm=None):
+  """Computes the 1D [Inverse Discrete Cosine Transform (IDCT)][idct] of
+  `input`.
+
+  Currently only Types I, II and III are supported.
+  Type IV is provided for completeness but untested.
+  By default, Type II is assumed.
+
+  Note that you must re-index the `idct` dim of the result if the input's
+  `idct` dimension is not the last dimension.
+
+  Args:
+    input: A `[..., samples]` `float32`/`float64` `Tensor` containing the input
+      to the IDCT.
+    type: The IDCT type to perform. Must be among `{1, 2, 3, 4}`. Defaults to
+      `2`.
+    n: The length of the transform. If specified, must be a positive integer. Defaults to `None`.
+    axis: For future expansion. The axis that is transformed. Must be `-1`.
+    norm: The normalization mode. Must be in the range `[None, 'ortho']`.
+      - `None` (the default): normalized IDCT-II.
+      - `'ortho'`: orthonormal IDCT-II.
+
+  Returns:
+    A `Tensor` of the same shape as `input` containing the IDCT of `input`.
+
+  Raises:
+    ValueError: If `type` is not among `{1, 2, 3, 4}`.
+    NotImplementedError: If `axis` is not `-1`.
 
   [idct]:
-  https://en.wikipedia.org/wiki/Discrete_cosine_transform#Inverse_transforms
+      https://en.wikipedia.org/wiki/Discrete_cosine_transform#DCT-II,_ortho
   """
-  _validate_dct_arguments(input, type, n, axis, norm)
-  inverse_type = {1: 1, 2: 3, 3: 2, 4: 4}[type]
-  return _dct_internal(
-      input, type=inverse_type, n=n, axis=axis, norm=norm, name=name)
+  return _dct_inner(input, type, n, axis, norm)
